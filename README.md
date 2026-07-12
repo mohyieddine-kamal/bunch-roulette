@@ -117,7 +117,7 @@ Before going live, update:
 
 ## 📄 License
 
-MIT
+
 
 ---
 
