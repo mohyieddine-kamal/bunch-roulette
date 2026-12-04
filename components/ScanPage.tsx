@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { claimPlay, PlayRecord } from '../services/playService';
+import { claimPlay } from '../services/playService';
 import { CheckCircle2, XCircle, Camera, ArrowLeft } from 'lucide-react';
 // @ts-ignore
 import jsQR from 'jsqr';
@@ -18,7 +18,7 @@ interface ScanPageProps {
 type ScanResult = {
   success: boolean;
   message: string;
-  play?: PlayRecord;
+  play?: { first_name: string; prize_label: string };
 } | null;
 
 const ScanPage: React.FC<ScanPageProps> = ({ onBack }) => {
@@ -181,7 +181,6 @@ const ScanPage: React.FC<ScanPageProps> = ({ onBack }) => {
               <div className="bg-black/30 rounded-lg p-4 text-left text-sm space-y-1 mt-4">
                 <p><span className="text-gray-400">Client :</span> {result.play.first_name}</p>
                 <p><span className="text-gray-400">Prix :</span> {result.play.prize_label}</p>
-                <p><span className="text-gray-400">Email :</span> {result.play.email}</p>
               </div>
             )}
           </div>

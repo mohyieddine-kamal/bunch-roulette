@@ -1,27 +1,27 @@
-# 🎰 Bunch — Restaurant Loyalty & Review Engine
+# 🎰 Bunch: Restaurant Loyalty Engine
 
-A mobile-first web application that helps restaurants collect Google reviews and drive repeat visits through a gamified "spin-to-win" experience. Customers scan a QR code at their table, leave a review, spin a prize wheel, and receive a claimable reward — all backed by a real-time database and a restaurant-facing dashboard.
+A mobile-first web application that helps restaurants drive repeat visits through a gamified "spin-to-win" experience. Customers scan a QR code at their table, spin a prize wheel and receive a reward they can claim on their next visit, backed by a PostgreSQL database and a staff dashboard.
 
 ## 🎯 The Concept
 
-1. **Scan** — The customer scans a QR code on the table or menu.
-2. **Review** — They're invited to leave a Google review for the restaurant.
-3. **Spin** — After reviewing, they spin the prize wheel (free fries, dessert, etc.).
-4. **Win** — Winners receive a unique QR code, delivered by email and displayed on screen.
-5. **24h Delay** — The reward QR becomes usable only after 24 hours, encouraging a return visit.
-6. **Redeem** — On their next visit, staff scan the reward QR from the dashboard. Each QR can only be claimed **once**.
+1. **Scan**: the customer scans a QR code on the table or menu.
+2. **Spin**: they enter their first name and email, then spin the prize wheel (one play per email).
+3. **Win**: winners receive a unique QR code, delivered by email and displayed on screen.
+4. **24h delay**: the reward QR becomes usable only after 24 hours, encouraging a return visit.
+5. **Redeem**: on their next visit, a staff member scans the reward QR. Each QR can only be claimed **once**.
+
+After playing, customers see an optional invitation to leave a Google review. It is not tied to the game or to any reward, in line with Google's policy on incentivized reviews.
 
 ## ✨ Features
 
-- **Spin-to-win wheel** with smooth animations, sound effects, and configurable prizes
-- **Review gate** — players unlock the game after leaving a Google review
-- **Unique QR tokens** generated per winner (UUID-based, single-use)
+- **Spin-to-win wheel** with smooth animations, sound effects and configurable prizes
+- **Server-side draw**: the prize, the QR token and the activation date are decided by a PostgreSQL function, never by the browser
+- **Unique QR tokens** (UUID, single-use) and **one play per email**
 - **24-hour activation delay** to drive repeat visits
 - **Email delivery** of the reward QR code
-- **Restaurant dashboard** with live stats (plays, wins, redemptions)
-- **QR scanner** (camera-based) for staff to validate and redeem rewards
-- **Double-redemption protection** — a claimed reward can never be reused
-- **Mobile-only enforcement** to keep the experience fair and consistent
+- **Staff area** behind Supabase Auth: dashboard with stats (plays, wins, redemptions) and a camera-based QR scanner
+- **Atomic redemption**: the check and the update happen in a single SQL statement, so a reward can never be claimed twice, even by two simultaneous scans
+- **Mobile-only game** to keep the experience fair and consistent
 
 ## 🛠️ Tech Stack
 
@@ -31,7 +31,7 @@ A mobile-first web application that helps restaurants collect Google reviews and
 | Build tool | Vite |
 | Styling | Tailwind CSS |
 | Database | Supabase (PostgreSQL) |
-| Auth & security | Supabase Row Level Security |
+| Auth & security | Supabase Auth, Row Level Security, PL/pgSQL functions |
 | QR scanning | jsQR (camera stream) |
 | QR generation | qrcode.react |
 | Email | EmailJS |
@@ -45,15 +45,17 @@ bunch-roulette/
 ├── components/
 │   ├── Wheel.tsx                # Animated prize wheel (SVG)
 │   ├── FormModal.tsx            # Customer info form
-│   ├── ReviewGate.tsx           # Google review step before playing
+│   ├── ReviewPrompt.tsx         # Optional Google review invitation (after playing)
+│   ├── StaffLogin.tsx           # Staff sign-in (dashboard and scanner)
 │   ├── Timer.tsx                # 24h countdown display
 │   ├── Dashboard.tsx            # Restaurant stats dashboard
 │   └── ScanPage.tsx             # Camera QR scanner for staff
 ├── services/
 │   ├── supabaseClient.ts        # Supabase connection
-│   ├── playService.ts           # DB operations (create, read, claim)
+│   ├── playService.ts           # Calls to play_wheel / claim_prize, dashboard query
 │   └── emailService.ts          # Email delivery via EmailJS
-├── constants.ts                 # Prize configuration
+├── supabase_schema.sql          # Table, RLS policies, play_wheel and claim_prize functions
+├── constants.ts                 # Prizes shown on the wheel
 └── types.ts                     # TypeScript types
 ```
 
@@ -72,7 +74,14 @@ A single `plays` table tracks each game:
 | `is_claimed` | boolean | Whether the reward was redeemed |
 | `claimed_at` | timestamptz | Redemption timestamp |
 
-Row Level Security is enabled on the table.
+Row Level Security is enabled and the browser never reads or writes the table directly:
+
+| Function | Who can call it | What it does |
+|----------|-----------------|--------------|
+| `play_wheel(first_name, email, phone, opt_in)` | anyone (anon) | Validates the input, refuses a second play with the same email, draws the result, creates the QR token and activation date, inserts the play |
+| `claim_prize(token)` | signed-in staff | Marks the reward as claimed only if it is a win, active and not yet claimed, in one `UPDATE ... WHERE` statement |
+
+Staff accounts can also read the table for the dashboard (`SELECT` policy for the `authenticated` role).
 
 ## 🚀 Getting Started
 
@@ -86,9 +95,14 @@ Row Level Security is enabled on the table.
 # Install dependencies
 npm install
 
-# Run the schema (supabase_schema.sql) in your Supabase SQL Editor
+# Create the table, policies and functions:
+# run supabase_schema.sql in Supabase > SQL Editor
+# (existing database created with an older schema: run supabase_migration_secure.sql first)
 
-# Configure your Supabase URL and anon key in services/supabaseClient.ts
+# Configure the environment
+cp .env.example .env   # then fill in your Supabase URL, anon key and Google review link
+
+# Create a staff account in Supabase > Authentication > Users
 
 # Start the dev server
 npm run dev
@@ -98,27 +112,23 @@ npm run dev
 
 | URL | View |
 |-----|------|
-| `/` | Customer game (review → spin → win) |
-| `/?view=dashboard` | Restaurant dashboard |
-| `/?view=scan` | Staff QR scanner |
+| `/` | Customer game (form → spin → reward) |
+| `/?view=dashboard` | Restaurant dashboard (staff sign-in) |
+| `/?view=scan` | Staff QR scanner (staff sign-in) |
 
 ## 🔐 Security Notes
 
-- Only the **anon** Supabase key is used client-side, protected by Row Level Security.
-- Reward tokens are UUIDs — non-guessable and single-use.
-- The redemption check happens server-side (via the database), preventing reuse.
+- The anon key is public by design. With it, a visitor can only call `play_wheel`: the table itself has no policy for the `anon` role, so customer data can't be read or changed from the browser.
+- The result of a play is decided in the database, so a modified client can't choose its prize.
+- Redemption and the dashboard require a signed-in staff account.
 
 ## 📸 Configuration
 
 Before going live, update:
-- `GOOGLE_REVIEW_URL` in `components/ReviewGate.tsx` (your restaurant's Google review link)
-- `PRIZES` in `constants.ts` (your reward list and win/loss ratio)
+- `.env`: Supabase URL and anon key, and your restaurant's Google review link
+- `PRIZES` in `constants.ts` and the matching prize list and win rate in `play_wheel` (`supabase_schema.sql`)
 - EmailJS credentials in `services/emailService.ts`
-
-## 📄 License
-
-
 
 ---
 
-Built as a full-stack portfolio project demonstrating React, TypeScript, PostgreSQL, and real-time data handling.
+Built as a full-stack portfolio project demonstrating React, TypeScript, PostgreSQL and Supabase.

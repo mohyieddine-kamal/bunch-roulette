@@ -3,11 +3,16 @@ import { createClient } from '@supabase/supabase-js';
 // ============================================
 // CONNEXION SUPABASE
 // ============================================
-// Ces valeurs sont publiques (anon key) donc OK dans le frontend.
-// La sécurité est gérée par les Row Level Security policies.
+// L'URL et la clé anon viennent du fichier .env (voir .env.example).
+// La clé anon est publique par nature : la sécurité repose sur les
+// Row Level Security policies et les fonctions SQL de supabase_schema.sql.
 // ============================================
 
-const SUPABASE_URL = "https://boywezwtcoaqwduuloxj.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJveXdlend0Y29hcXdkdXVsb3hqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM0NTcyODUsImV4cCI6MjA5OTAzMzI4NX0.3YeiohitJ10UtmXltJsAyXMIHaFZcwO9KjsEUX8xtYg";
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+
+if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+  console.error("Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in .env");
+}
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);

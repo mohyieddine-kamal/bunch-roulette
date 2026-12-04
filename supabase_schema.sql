@@ -44,48 +44,139 @@ CREATE TABLE plays (
 -- Index pour rechercher rapidement par token QR (utilisé au scan)
 CREATE INDEX idx_plays_qr_token ON plays(qr_token);
 
+-- Une seule partie par adresse email
+CREATE UNIQUE INDEX idx_plays_email ON plays (lower(email));
+
 
 -- --------------------------------------------
 -- ROW LEVEL SECURITY (RLS)
 -- --------------------------------------------
--- On active la sécurité au niveau des lignes.
--- Sans policy, personne ne peut rien faire = sécurisé par défaut.
+-- La table n'est PAS accessible directement depuis le navigateur
+-- avec la clé anon : aucune policy n'est donnée au rôle anon.
+-- Les clients passent uniquement par les fonctions ci-dessous,
+-- qui s'exécutent côté serveur (SECURITY DEFINER).
 -- --------------------------------------------
 
 ALTER TABLE plays ENABLE ROW LEVEL SECURITY;
 
-
--- POLICY 1: Autoriser l'insertion publique (le client qui joue)
--- N'importe qui peut créer une partie (INSERT)
-CREATE POLICY "Anyone can insert a play"
-  ON plays
-  FOR INSERT
-  TO anon
-  WITH CHECK (true);
-
-
--- POLICY 2: Autoriser la lecture publique par token QR
--- Le client peut lire SA partie via son token (pour afficher le QR)
-CREATE POLICY "Anyone can read plays"
+-- Le personnel du restaurant (utilisateurs connectés via Supabase Auth)
+-- peut lire les parties pour le dashboard.
+CREATE POLICY "Staff can read plays"
   ON plays
   FOR SELECT
-  TO anon
+  TO authenticated
   USING (true);
 
 
--- POLICY 3: Autoriser la mise à jour (pour marquer comme récupéré)
--- Nécessaire pour le scan du restaurateur
-CREATE POLICY "Anyone can update claim status"
-  ON plays
-  FOR UPDATE
-  TO anon
-  USING (true)
-  WITH CHECK (true);
+-- --------------------------------------------
+-- FONCTION 1 : play_wheel
+-- --------------------------------------------
+-- Appelée par le client quand il joue.
+-- Le tirage, le token QR et la date d'activation sont décidés
+-- ICI, dans la base : le navigateur ne peut pas choisir son lot.
+-- Retourne le lot, le résultat et le token (ou NULL si perdu).
+-- --------------------------------------------
+
+CREATE OR REPLACE FUNCTION play_wheel(
+  p_first_name TEXT,
+  p_email TEXT,
+  p_phone TEXT,
+  p_opt_in BOOLEAN
+)
+RETURNS TABLE (prize_label TEXT, is_win BOOLEAN, qr_token TEXT, activation_time TIMESTAMPTZ)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_prizes TEXT[] := ARRAY['4 Nuggets', 'Double Cheese', 'Sundae'];
+  v_win BOOLEAN := random() < 0.5;
+  v_label TEXT;
+  v_token TEXT;
+  v_activation TIMESTAMPTZ;
+BEGIN
+  IF coalesce(trim(p_first_name), '') = '' OR p_email !~* '^[^@\s]+@[^@\s]+\.[^@\s]+$' THEN
+    RAISE EXCEPTION 'invalid_input';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM plays WHERE lower(email) = lower(p_email)) THEN
+    RAISE EXCEPTION 'already_played';
+  END IF;
+
+  IF v_win THEN
+    v_label := v_prizes[1 + floor(random() * array_length(v_prizes, 1))::int];
+    v_token := gen_random_uuid()::text;
+    v_activation := now() + interval '24 hours';
+  ELSE
+    v_label := 'PERDU';
+  END IF;
+
+  INSERT INTO plays (first_name, email, phone, opt_in, prize_label, is_win, qr_token, activation_time)
+  VALUES (trim(p_first_name), lower(p_email), p_phone, coalesce(p_opt_in, false),
+          v_label, v_win, v_token, v_activation);
+
+  RETURN QUERY SELECT v_label, v_win, v_token, v_activation;
+END;
+$$;
+
+
+-- --------------------------------------------
+-- FONCTION 2 : claim_prize
+-- --------------------------------------------
+-- Appelée par le personnel quand il scanne un QR.
+-- La vérification et la mise à jour se font en UNE seule requête
+-- (UPDATE ... WHERE), donc deux scans simultanés du même QR
+-- ne peuvent pas valider le cadeau deux fois.
+-- --------------------------------------------
+
+CREATE OR REPLACE FUNCTION claim_prize(p_token TEXT)
+RETURNS TABLE (status TEXT, first_name TEXT, prize_label TEXT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_play plays%ROWTYPE;
+BEGIN
+  UPDATE plays
+     SET is_claimed = true, claimed_at = now()
+   WHERE plays.qr_token = p_token
+     AND plays.is_win
+     AND NOT plays.is_claimed
+     AND plays.activation_time <= now()
+  RETURNING * INTO v_play;
+
+  IF FOUND THEN
+    RETURN QUERY SELECT 'claimed'::text, v_play.first_name, v_play.prize_label;
+    RETURN;
+  END IF;
+
+  -- Pas de mise à jour : on explique pourquoi
+  SELECT * INTO v_play FROM plays WHERE plays.qr_token = p_token;
+  IF NOT FOUND OR NOT v_play.is_win THEN
+    RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text;
+  ELSIF v_play.is_claimed THEN
+    RETURN QUERY SELECT 'already_claimed'::text, v_play.first_name, v_play.prize_label;
+  ELSE
+    RETURN QUERY SELECT 'not_active_yet'::text, v_play.first_name, v_play.prize_label;
+  END IF;
+END;
+$$;
+
+
+-- --------------------------------------------
+-- DROITS D'EXÉCUTION
+-- --------------------------------------------
+-- Les clients (anon) peuvent seulement jouer.
+-- Seul le personnel connecté (authenticated) peut valider un cadeau.
+-- --------------------------------------------
+
+REVOKE ALL ON FUNCTION play_wheel(TEXT, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION claim_prize(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION play_wheel(TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION claim_prize(TEXT) TO authenticated;
 
 
 -- ============================================
 -- FIN DU SCHEMA
--- ============================================
--- Note: Les policies sont "ouvertes" (anon) pour simplifier le MVP.
--- En production, on sécuriserait davantage avec l'authentification.
 -- ============================================

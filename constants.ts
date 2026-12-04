@@ -1,14 +1,8 @@
 import { Prize } from './types';
 
-// INSTRUCTIONS FOR GOOGLE SHEETS:
-// 1. Open https://sheets.google.com/create
-// 2. Extensions > Apps Script
-// 3. Paste the code found in 'services/googleSheetService.ts' comments.
-// 4. Deploy > New Deployment > Type: Web App > Access: Anyone > Deploy.
-// 5. Copy the URL and paste it below.
-
-export const GOOGLE_SHEET_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzia6AdvzB_hXYQBk3RzOOIwfqo6DkKYnKFifyiEkHuEe0Je5PxD2ZDBbff0voKC7DpmQ/exec"; 
-
+// Lots affichés sur la roue. Le tirage réel est fait dans la base
+// (fonction play_wheel de supabase_schema.sql) : les libellés des lots
+// gagnants doivent être identiques des deux côtés.
 export const PRIZES: Prize[] = [
   { 
     id: 'nuggets', 

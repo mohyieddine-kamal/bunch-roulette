@@ -2,17 +2,18 @@ import React, { useState, useEffect, useRef } from 'react';
 import Wheel from './components/Wheel';
 import FormModal from './components/FormModal';
 import Timer from './components/Timer';
-import ReviewGate from './components/ReviewGate';
+import ReviewPrompt from './components/ReviewPrompt';
+import StaffLogin from './components/StaffLogin';
 import Dashboard from './components/Dashboard';
 import ScanPage from './components/ScanPage';
 // @ts-ignore
 import { QRCodeSVG } from 'qrcode.react';
 import { PRIZES } from './constants';
 import { GameState, UserData } from './types';
-import { createPlay } from './services/playService';
+import { playWheel } from './services/playService';
+import { supabase } from './services/supabaseClient';
 import { sendPrizeEmail } from './services/emailService';
 import { Smartphone, MonitorX } from 'lucide-react';
-import { v4 as uuidv4 } from 'uuid';
 
 // SOUND ASSETS
 const SPIN_SOUND_URL = "https://assets.mixkit.co/active_storage/sfx/2003/2003-preview.mp3";
@@ -36,13 +37,23 @@ const App: React.FC = () => {
 
   // --- États du jeu ---
   const [gameState, setGameState] = useState<GameState>(GameState.IDLE);
-  const [reviewDone, setReviewDone] = useState(false);
   const [mustSpin, setMustSpin] = useState(false);
   const [prizeIndex, setPrizeIndex] = useState(0);
   const [userData, setUserData] = useState<UserData | null>(null);
   const [timerEnd, setTimerEnd] = useState<number | null>(null);
   const [qrToken, setQrToken] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [playError, setPlayError] = useState<string | null>(null);
+
+  // --- Session du personnel (dashboard / scan) ---
+  const [staffLoggedIn, setStaffLoggedIn] = useState(false);
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setStaffLoggedIn(!!data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setStaffLoggedIn(!!session);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
 
   const spinAudio = useRef<HTMLAudioElement | null>(null);
   const winAudio = useRef<HTMLAudioElement | null>(null);
@@ -101,41 +112,34 @@ const App: React.FC = () => {
 
   const handleFormSubmit = async (data: UserData) => {
     setIsSubmitting(true);
+    setPlayError(null);
     setUserData(data);
 
-    // LOGIQUE GAGNÉ / PERDU
-    const lossPrizes = PRIZES.map((p, i) => ({ ...p, index: i })).filter(p => p.isLoss);
-    const winPrizes = PRIZES.map((p, i) => ({ ...p, index: i })).filter(p => !p.isLoss);
-    const isWin = Math.random() > 0.5;
+    // Le tirage est fait par la base de données (play_wheel)
+    const { result, error } = await playWheel(data);
+    if (!result) {
+      setIsSubmitting(false);
+      setPlayError(error ?? "Une erreur est survenue.");
+      setGameState(GameState.IDLE);
+      return;
+    }
 
-    const targetIndex = isWin
-      ? winPrizes[Math.floor(Math.random() * winPrizes.length)].index
-      : lossPrizes[Math.floor(Math.random() * lossPrizes.length)].index;
+    // Case de la roue correspondant au résultat
+    const candidates = PRIZES
+      .map((p, i) => ({ ...p, index: i }))
+      .filter(p => (result.isWin ? p.label === result.prizeLabel : p.isLoss));
+    const targetIndex = candidates[Math.floor(Math.random() * candidates.length)].index;
 
     setPrizeIndex(targetIndex);
-
-    // Génère un token QR pour les gagnants
-    let token: string | null = null;
-    if (!PRIZES[targetIndex].isLoss) token = uuidv4();
-    setQrToken(token);
-
-    const activationTime = token ? Date.now() + 24 * 60 * 60 * 1000 : null; // 24h
-
-    // Enregistre la partie dans Supabase
-    await createPlay({
-      userData: data,
-      prizeLabel: PRIZES[targetIndex].label,
-      isWin: !PRIZES[targetIndex].isLoss,
-      qrToken: token,
-      activationTime,
-    });
+    setQrToken(result.qrToken);
+    setTimerEnd(result.activationTime);
 
     // Envoie l'email avec le QR (seulement si gagnant)
-    if (token) {
+    if (result.qrToken) {
       await sendPrizeEmail({
         userData: data,
-        prizeLabel: PRIZES[targetIndex].label,
-        qrToken: token,
+        prizeLabel: result.prizeLabel,
+        qrToken: result.qrToken,
       });
     }
 
@@ -157,7 +161,8 @@ const App: React.FC = () => {
       setGameState(GameState.PLAYED_LOSS);
       if (loseAudio.current) loseAudio.current.play().catch(() => {});
     } else {
-      const endTime = Date.now() + 24 * 60 * 60 * 1000;
+      // Date d'activation fixée par la base (24h après la partie)
+      const endTime = timerEnd ?? Date.now() + 24 * 60 * 60 * 1000;
       setTimerEnd(endTime);
       localStorage.setItem('bunch_timer_end', endTime.toString());
       localStorage.setItem('bunch_prize', wonPrize.label);
@@ -172,6 +177,10 @@ const App: React.FC = () => {
   // ============================================
   // ROUTAGE : DASHBOARD / SCAN / JEU
   // ============================================
+  if ((view === 'dashboard' || view === 'scan') && !staffLoggedIn) {
+    return <StaffLogin onBack={() => setView('game')} />;
+  }
+
   if (view === 'dashboard') {
     return <Dashboard onScan={() => setView('scan')} onBack={() => setView('game')} />;
   }
@@ -209,13 +218,8 @@ const App: React.FC = () => {
 
       <main className="relative z-10 w-full max-w-lg px-4 flex-grow flex flex-col items-center">
 
-        {/* ETAPE 1 : REVIEW GATE (avant tout) */}
-        {gameState === GameState.IDLE && !reviewDone && (
-          <ReviewGate onReviewDone={() => setReviewDone(true)} />
-        )}
-
-        {/* ETAPE 2 : LA ROUE (apres review) */}
-        {(gameState === GameState.IDLE && reviewDone) ||
+        {/* LA ROUE */}
+        {gameState === GameState.IDLE ||
          gameState === GameState.FORM_OPEN ||
          gameState === GameState.SPINNING ? (
           <div className="w-full flex justify-center scale-90 md:scale-100 transition-all">
@@ -228,11 +232,15 @@ const App: React.FC = () => {
           </div>
         ) : null}
 
-        {gameState === GameState.IDLE && reviewDone && (
+        {gameState === GameState.IDLE && (
           <button
             onClick={handlePlayClick}
             className="mt-4 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-bold py-4 px-10 rounded-full shadow-md"
           >JOUER LA PARTIE</button>
+        )}
+
+        {playError && gameState === GameState.IDLE && (
+          <p className="mt-3 text-sm text-red-300 text-center">{playError}</p>
         )}
 
         {gameState === GameState.FORM_OPEN && (
@@ -279,16 +287,21 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* --- BOUTON RESET (TESTS) --- */}
-        <button
-          onClick={() => {
-            localStorage.clear();
-            window.location.reload();
-          }}
-          className="mt-4 bg-red-500 text-white py-2 px-4 rounded-full text-sm"
-        >
-          Reset LocalStorage
-        </button>
+        {(gameState === GameState.WON_PENDING || gameState === GameState.WON_ACTIVE ||
+          gameState === GameState.PLAYED_LOSS) && <ReviewPrompt />}
+
+        {/* --- BOUTON RESET (développement uniquement) --- */}
+        {import.meta.env.DEV && (
+          <button
+            onClick={() => {
+              localStorage.clear();
+              window.location.reload();
+            }}
+            className="mt-4 bg-red-500 text-white py-2 px-4 rounded-full text-sm"
+          >
+            Reset LocalStorage
+          </button>
+        )}
       </main>
     </div>
   );

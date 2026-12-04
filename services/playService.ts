@@ -5,6 +5,9 @@ import { UserData } from '../types';
 // PLAY SERVICE
 // ============================================
 // Toutes les fonctions qui parlent à la base de données Supabase.
+// Le navigateur n'écrit jamais directement dans la table `plays` :
+// il appelle des fonctions SQL (RPC) qui décident du résultat côté
+// serveur. Voir supabase_schema.sql.
 // ============================================
 
 
@@ -24,133 +27,91 @@ export interface PlayRecord {
   created_at: string;
 }
 
-
-// --------------------------------------------
-// 1. CRÉER UNE PARTIE
-// --------------------------------------------
-// Appelée quand un client remplit le formulaire et joue.
-// Enregistre la partie et retourne l'objet créé.
-// --------------------------------------------
-export const createPlay = async (params: {
-  userData: UserData;
+// Résultat d'une partie, tiré par la base de données
+export interface PlayResult {
   prizeLabel: string;
   isWin: boolean;
   qrToken: string | null;
   activationTime: number | null;
-}): Promise<PlayRecord | null> => {
-  const { userData, prizeLabel, isWin, qrToken, activationTime } = params;
+}
 
-  const { data, error } = await supabase
-    .from('plays')
-    .insert({
-      first_name: userData.firstName,
-      email: userData.email,
-      phone: userData.phone,
-      opt_in: userData.optIn,
-      prize_label: prizeLabel,
-      is_win: isWin,
-      qr_token: qrToken,
-      activation_time: activationTime ? new Date(activationTime).toISOString() : null,
-    })
-    .select()
-    .single();
+
+// --------------------------------------------
+// 1. JOUER UNE PARTIE
+// --------------------------------------------
+// Le lot, le token QR et la date d'activation sont décidés par la
+// fonction SQL `play_wheel`. Une seule partie par adresse email.
+// --------------------------------------------
+export const playWheel = async (
+  userData: UserData
+): Promise<{ result?: PlayResult; error?: string }> => {
+  const { data, error } = await supabase.rpc('play_wheel', {
+    p_first_name: userData.firstName,
+    p_email: userData.email,
+    p_phone: userData.phone || null,
+    p_opt_in: userData.optIn,
+  });
 
   if (error) {
-    console.error("Error creating play:", error);
-    return null;
+    console.error("Error playing:", error);
+    if (error.message.includes('already_played')) {
+      return { error: "Vous avez déjà joué avec cette adresse email." };
+    }
+    if (error.message.includes('invalid_input')) {
+      return { error: "Merci de vérifier votre prénom et votre email." };
+    }
+    return { error: "Une erreur est survenue, merci de réessayer." };
   }
 
-  return data as PlayRecord;
+  const row = Array.isArray(data) ? data[0] : data;
+  return {
+    result: {
+      prizeLabel: row.prize_label,
+      isWin: row.is_win,
+      qrToken: row.qr_token,
+      activationTime: row.activation_time ? new Date(row.activation_time).getTime() : null,
+    },
+  };
 };
 
 
 // --------------------------------------------
-// 2. LIRE UNE PARTIE PAR TOKEN QR
+// 2. VALIDER (CLAIM) UN CADEAU
 // --------------------------------------------
-// Utilisée par la page de scan du restaurateur.
-// Retourne la partie correspondant au token, ou null.
-// --------------------------------------------
-export const getPlayByToken = async (
-  qrToken: string
-): Promise<PlayRecord | null> => {
-  const { data, error } = await supabase
-    .from('plays')
-    .select('*')
-    .eq('qr_token', qrToken)
-    .single();
-
-  if (error) {
-    console.error("Error fetching play by token:", error);
-    return null;
-  }
-
-  return data as PlayRecord;
-};
-
-
-// --------------------------------------------
-// 3. VALIDER (CLAIM) UN CADEAU
-// --------------------------------------------
-// Appelée quand le restaurateur scanne un QR valide.
-// Marque le cadeau comme récupéré pour empêcher la réutilisation.
-// Retourne un objet indiquant le résultat.
+// Appelée quand le personnel scanne un QR. Réservée aux comptes
+// connectés : la vérification (gagnant, actif, pas déjà utilisé) et
+// la mise à jour se font en une seule requête dans `claim_prize`.
 // --------------------------------------------
 export const claimPlay = async (
   qrToken: string
-): Promise<{ success: boolean; message: string; play?: PlayRecord }> => {
-  // 1. On récupère d'abord la partie
-  const play = await getPlayByToken(qrToken);
-
-  if (!play) {
-    return { success: false, message: "QR code invalide ou introuvable." };
-  }
-
-  // 2. Vérifications
-  if (!play.is_win) {
-    return { success: false, message: "Ce ticket n'est pas gagnant." };
-  }
-
-  if (play.is_claimed) {
-    return { success: false, message: "⚠️ Ce cadeau a déjà été récupéré !", play };
-  }
-
-  // Vérifier que le QR est bien activé (24h passées)
-  if (play.activation_time && new Date(play.activation_time) > new Date()) {
-    return {
-      success: false,
-      message: "⏳ Ce QR code n'est pas encore actif (attente de 24h).",
-      play,
-    };
-  }
-
-  // 3. On marque comme récupéré
-  const { data, error } = await supabase
-    .from('plays')
-    .update({
-      is_claimed: true,
-      claimed_at: new Date().toISOString(),
-    })
-    .eq('qr_token', qrToken)
-    .select()
-    .single();
+): Promise<{ success: boolean; message: string; play?: { first_name: string; prize_label: string } }> => {
+  const { data, error } = await supabase.rpc('claim_prize', { p_token: qrToken });
 
   if (error) {
     console.error("Error claiming play:", error);
     return { success: false, message: "Erreur lors de la validation." };
   }
 
-  return {
-    success: true,
-    message: `✅ Cadeau validé : ${play.prize_label}`,
-    play: data as PlayRecord,
-  };
+  const row = Array.isArray(data) ? data[0] : data;
+  const play = row?.first_name ? { first_name: row.first_name, prize_label: row.prize_label } : undefined;
+
+  switch (row?.status) {
+    case 'claimed':
+      return { success: true, message: `✅ Cadeau validé : ${row.prize_label}`, play };
+    case 'already_claimed':
+      return { success: false, message: "⚠️ Ce cadeau a déjà été récupéré !", play };
+    case 'not_active_yet':
+      return { success: false, message: "⏳ Ce QR code n'est pas encore actif (attente de 24h).", play };
+    default:
+      return { success: false, message: "QR code invalide ou introuvable." };
+  }
 };
 
 
 // --------------------------------------------
-// 4. RÉCUPÉRER TOUTES LES PARTIES (DASHBOARD)
+// 3. RÉCUPÉRER TOUTES LES PARTIES (DASHBOARD)
 // --------------------------------------------
-// Utilisée par le dashboard restaurateur pour afficher les stats.
+// Lecture autorisée uniquement au personnel connecté (policy RLS).
 // --------------------------------------------
 export const getAllPlays = async (): Promise<PlayRecord[]> => {
   const { data, error } = await supabase
