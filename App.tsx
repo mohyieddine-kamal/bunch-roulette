@@ -1,24 +1,31 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import Wheel from './components/Wheel';
 import FormModal from './components/FormModal';
 import Timer from './components/Timer';
 import ReviewPrompt from './components/ReviewPrompt';
-import StaffLogin from './components/StaffLogin';
-import Dashboard from './components/Dashboard';
-import ScanPage from './components/ScanPage';
 // @ts-ignore
 import { QRCodeSVG } from 'qrcode.react';
 import { PRIZES } from './constants';
 import { GameState, UserData } from './types';
 import { playWheel } from './services/playService';
 import { supabase } from './services/supabaseClient';
-import { sendPrizeEmail } from './services/emailService';
+import { sendPrizeEmail, EMAIL_ENABLED } from './services/emailService';
 import { Smartphone, MonitorX } from 'lucide-react';
+
+// Pages du personnel chargées à la demande : les clients ne
+// téléchargent ni le scanner (jsQR) ni le dashboard.
+const StaffLogin = lazy(() => import('./components/StaffLogin'));
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const ScanPage = lazy(() => import('./components/ScanPage'));
 
 // SOUND ASSETS
 const SPIN_SOUND_URL = "https://assets.mixkit.co/active_storage/sfx/2003/2003-preview.mp3";
 const WIN_SOUND_URL = "https://assets.mixkit.co/active_storage/sfx/2019/2019-preview.mp3";
 const LOSE_SOUND_URL = "https://assets.mixkit.co/active_storage/sfx/2955/2955-preview.mp3";
+
+// Mode démo (portfolio) : jeu accessible sur ordinateur, bandeau
+// "démo" et bouton pour rejouer. Activé avec VITE_DEMO_MODE=true.
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
 
 // Les différentes "pages" de l'app
 type AppView = 'game' | 'dashboard' | 'scan';
@@ -68,11 +75,12 @@ const App: React.FC = () => {
     winAudio.current = new Audio(WIN_SOUND_URL);
     loseAudio.current = new Audio(LOSE_SOUND_URL);
 
+    // Jeu réservé au mobile (sauf en mode démo)
     const checkMobile = () => {
+      if (DEMO_MODE) return;
       if (window.innerWidth > 768) setGameState(GameState.DESKTOP_BLOCK);
-      else if (gameState === GameState.DESKTOP_BLOCK) setGameState(GameState.IDLE);
+      else setGameState(prev => (prev === GameState.DESKTOP_BLOCK ? GameState.IDLE : prev));
     };
-    checkMobile();
     window.addEventListener('resize', checkMobile);
 
     // Reprendre une session précédente (localStorage)
@@ -88,7 +96,10 @@ const App: React.FC = () => {
       setQrToken(savedQr);
       if (Date.now() < end) setGameState(GameState.WON_PENDING);
       else setGameState(GameState.WON_ACTIVE);
+    } else if (hasPlayed) {
+      setGameState(GameState.PLAYED_LOSS);
     }
+    checkMobile();
 
     return () => window.removeEventListener('resize', checkMobile);
   }, [view]);
@@ -177,16 +188,18 @@ const App: React.FC = () => {
   // ============================================
   // ROUTAGE : DASHBOARD / SCAN / JEU
   // ============================================
-  if ((view === 'dashboard' || view === 'scan') && !staffLoggedIn) {
-    return <StaffLogin onBack={() => setView('game')} />;
-  }
-
-  if (view === 'dashboard') {
-    return <Dashboard onScan={() => setView('scan')} onBack={() => setView('game')} />;
-  }
-
-  if (view === 'scan') {
-    return <ScanPage onBack={() => setView('dashboard')} />;
+  if (view === 'dashboard' || view === 'scan') {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-gray-900" />}>
+        {!staffLoggedIn ? (
+          <StaffLogin onBack={() => setView('game')} />
+        ) : view === 'dashboard' ? (
+          <Dashboard onScan={() => setView('scan')} onBack={() => setView('game')} />
+        ) : (
+          <ScanPage onBack={() => setView('dashboard')} />
+        )}
+      </Suspense>
+    );
   }
 
   // --- BLOCAGE DESKTOP (jeu client uniquement) ---
@@ -211,6 +224,12 @@ const App: React.FC = () => {
   // ============================================
   return (
     <div className="min-h-screen bg-gradient-to-b from-gray-900 via-gray-800 to-black font-sans relative overflow-hidden flex flex-col items-center">
+
+      {DEMO_MODE && (
+        <div className="relative z-20 w-full bg-orange-500 text-white text-center text-xs sm:text-sm font-semibold py-2 px-4">
+          Démo portfolio : aucun lot réel n'est distribué. Utilisez un email de test.
+        </div>
+      )}
 
       <header className="relative z-10 pt-8 pb-4">
         <h1 className="text-5xl md:text-6xl font-script text-white drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)]">Bunch</h1>
@@ -254,8 +273,8 @@ const App: React.FC = () => {
         {/* --- ECRAN GAGNE AVEC QR --- */}
         {(gameState === GameState.WON_PENDING || gameState === GameState.WON_ACTIVE) && (
           <div className="bg-[#fdba74] text-orange-950 w-full rounded-3xl p-6 shadow-2xl border-4 border-orange-500 text-center mt-4 mb-20">
-            <h2 className="text-3xl font-bold mb-2">Felicitations !</h2>
-            <p className="text-lg font-medium mb-4">Vous avez gagne : <strong>{currentPrize.label}</strong></p>
+            <h2 className="text-3xl font-bold mb-2">Félicitations !</h2>
+            <p className="text-lg font-medium mb-4">Vous avez gagné : <strong>{currentPrize.label}</strong></p>
 
             {qrToken && (
               <div className="mb-4 flex flex-col items-center">
@@ -263,17 +282,19 @@ const App: React.FC = () => {
                   <QRCodeSVG value={qrToken} size={150} />
                 </div>
                 {gameState === GameState.WON_PENDING && (
-                  <p className="text-sm mt-2 text-gray-700">Le QR code sera actif dans 24h</p>
+                  <p className="text-sm mt-2 text-gray-700">Le QR code sera actif dans 24 h</p>
                 )}
                 {gameState === GameState.WON_ACTIVE && (
-                  <p className="text-sm mt-2 text-gray-700">Le QR code est actif, presentez-le au restaurant</p>
+                  <p className="text-sm mt-2 text-gray-700">Le QR code est actif, présentez-le au restaurant</p>
                 )}
               </div>
             )}
 
-            <p className="text-xs text-orange-800 mt-2">
-              Un email avec votre QR code vous a ete envoye
-            </p>
+            {EMAIL_ENABLED && (
+              <p className="text-xs text-orange-800 mt-2">
+                Un email avec votre QR code vous a été envoyé
+              </p>
+            )}
 
             {timerEnd && gameState === GameState.WON_PENDING && <Timer endTime={timerEnd} />}
           </div>
@@ -290,16 +311,19 @@ const App: React.FC = () => {
         {(gameState === GameState.WON_PENDING || gameState === GameState.WON_ACTIVE ||
           gameState === GameState.PLAYED_LOSS) && <ReviewPrompt />}
 
-        {/* --- BOUTON RESET (développement uniquement) --- */}
-        {import.meta.env.DEV && (
+        {/* --- BOUTON REJOUER (développement et démo) --- */}
+        {(import.meta.env.DEV || DEMO_MODE) &&
+         (gameState === GameState.WON_PENDING || gameState === GameState.WON_ACTIVE ||
+          gameState === GameState.PLAYED_LOSS) && (
           <button
             onClick={() => {
-              localStorage.clear();
+              ['bunch_played', 'bunch_timer_end', 'bunch_prize', 'bunch_qr']
+                .forEach(key => localStorage.removeItem(key));
               window.location.reload();
             }}
-            className="mt-4 bg-red-500 text-white py-2 px-4 rounded-full text-sm"
+            className="mt-4 mb-10 bg-white/10 hover:bg-white/20 text-white py-2 px-5 rounded-full text-sm"
           >
-            Reset LocalStorage
+            Rejouer avec un autre email
           </button>
         )}
       </main>

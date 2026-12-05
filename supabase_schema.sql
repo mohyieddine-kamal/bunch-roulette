@@ -1,8 +1,9 @@
 -- ============================================
 -- BUNCH ROULETTE - DATABASE SCHEMA
 -- ============================================
--- Ce fichier crée les tables nécessaires pour le système.
--- À exécuter dans Supabase > SQL Editor > New Query
+-- À exécuter dans Supabase > SQL Editor > New Query > Run.
+-- Le script peut être relancé sans risque : il crée ce qui manque
+-- et met à jour une base créée avec une ancienne version.
 -- ============================================
 
 
@@ -14,7 +15,7 @@
 -- le token QR unique, et le statut du cadeau.
 -- --------------------------------------------
 
-CREATE TABLE plays (
+CREATE TABLE IF NOT EXISTS plays (
   -- Identifiant unique de la partie (généré automatiquement)
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
@@ -42,10 +43,11 @@ CREATE TABLE plays (
 
 
 -- Index pour rechercher rapidement par token QR (utilisé au scan)
-CREATE INDEX idx_plays_qr_token ON plays(qr_token);
+CREATE INDEX IF NOT EXISTS idx_plays_qr_token ON plays(qr_token);
 
 -- Une seule partie par adresse email
-CREATE UNIQUE INDEX idx_plays_email ON plays (lower(email));
+-- (si une ancienne base contient des doublons, les supprimer avant)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plays_email ON plays (lower(email));
 
 
 -- --------------------------------------------
@@ -59,6 +61,12 @@ CREATE UNIQUE INDEX idx_plays_email ON plays (lower(email));
 
 ALTER TABLE plays ENABLE ROW LEVEL SECURITY;
 
+-- Anciennes policies publiques (premières versions du projet)
+DROP POLICY IF EXISTS "Anyone can insert a play" ON plays;
+DROP POLICY IF EXISTS "Anyone can read plays" ON plays;
+DROP POLICY IF EXISTS "Anyone can update claim status" ON plays;
+DROP POLICY IF EXISTS "Staff can read plays" ON plays;
+
 -- Le personnel du restaurant (utilisateurs connectés via Supabase Auth)
 -- peut lire les parties pour le dashboard.
 CREATE POLICY "Staff can read plays"
@@ -66,6 +74,11 @@ CREATE POLICY "Staff can read plays"
   FOR SELECT
   TO authenticated
   USING (true);
+
+-- Droits sur la table : depuis 2026, Supabase n'expose plus les nouvelles
+-- tables automatiquement, les droits sont donc donnés explicitement.
+REVOKE ALL ON plays FROM anon, authenticated;
+GRANT SELECT ON plays TO authenticated;
 
 
 -- --------------------------------------------
@@ -165,16 +178,33 @@ $$;
 
 
 -- --------------------------------------------
+-- FONCTION 3 : keep_alive
+-- --------------------------------------------
+-- Requête minimale appelée une fois par jour par le cron Vercel
+-- (api/keep-alive.ts), pour que Supabase ne mette pas en pause
+-- un projet gratuit sans activité. Ne lit aucune donnée client.
+-- --------------------------------------------
+
+CREATE OR REPLACE FUNCTION keep_alive()
+RETURNS INTEGER
+LANGUAGE sql
+STABLE
+AS $$ SELECT 1 $$;
+
+
+-- --------------------------------------------
 -- DROITS D'EXÉCUTION
 -- --------------------------------------------
--- Les clients (anon) peuvent seulement jouer.
+-- Les clients (anon) peuvent seulement jouer (et appeler keep_alive).
 -- Seul le personnel connecté (authenticated) peut valider un cadeau.
 -- --------------------------------------------
 
 REVOKE ALL ON FUNCTION play_wheel(TEXT, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION claim_prize(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION keep_alive() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION play_wheel(TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION claim_prize(TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION keep_alive() TO anon;
 
 
 -- ============================================

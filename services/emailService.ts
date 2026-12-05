@@ -11,12 +11,15 @@ import { UserData } from '../types';
 // 2. Ajouter un "Email Service" (Gmail par ex)
 // 3. Créer un "Email Template" avec les variables :
 //    {{to_name}}, {{to_email}}, {{prize}}, {{qr_token}}
-// 4. Copier les 3 IDs ci-dessous
+// 4. Mettre les 3 IDs dans .env (VITE_EMAILJS_*)
+// Sans ces variables, aucun email n'est envoyé.
 // ============================================
 
-const EMAILJS_SERVICE_ID = "YOUR_SERVICE_ID";
-const EMAILJS_TEMPLATE_ID = "YOUR_TEMPLATE_ID";
-const EMAILJS_PUBLIC_KEY = "YOUR_PUBLIC_KEY";
+const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID;
+const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID;
+const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY;
+
+export const EMAIL_ENABLED = Boolean(EMAILJS_SERVICE_ID && EMAILJS_TEMPLATE_ID && EMAILJS_PUBLIC_KEY);
 
 export const sendPrizeEmail = async (params: {
   userData: UserData;
@@ -25,27 +28,18 @@ export const sendPrizeEmail = async (params: {
 }): Promise<boolean> => {
   const { userData, prizeLabel, qrToken } = params;
 
-  // Si EmailJS n'est pas encore configuré, on log juste (mode dev)
-  if (EMAILJS_SERVICE_ID === "YOUR_SERVICE_ID") {
-    console.warn("EmailJS not configured yet. Email that would be sent:", {
-      to: userData.email,
-      prize: prizeLabel,
-      qrToken,
-    });
-    return true;
-  }
+  if (!EMAIL_ENABLED) return false;
 
   try {
     // On charge EmailJS dynamiquement
-    // @ts-ignore
     const emailjs = (await import('@emailjs/browser')).default;
 
     // URL d'un QR code généré à la volée (via api gratuite)
-    const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${qrToken}`;
+    const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrToken)}`;
 
     await emailjs.send(
-      EMAILJS_SERVICE_ID,
-      EMAILJS_TEMPLATE_ID,
+      EMAILJS_SERVICE_ID!,
+      EMAILJS_TEMPLATE_ID!,
       {
         to_name: userData.firstName,
         to_email: userData.email,
@@ -53,7 +47,7 @@ export const sendPrizeEmail = async (params: {
         qr_token: qrToken,
         qr_image: qrImageUrl,
       },
-      EMAILJS_PUBLIC_KEY
+      EMAILJS_PUBLIC_KEY!
     );
 
     return true;

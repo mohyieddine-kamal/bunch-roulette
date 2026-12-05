@@ -16,8 +16,8 @@ const FormModal: React.FC<FormModalProps> = ({ onSubmit, onCancel, isSubmitting 
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firstName || !email) return;
-    onSubmit({ firstName, email, phone, optIn });
+    if (!firstName.trim() || !email.trim()) return;
+    onSubmit({ firstName: firstName.trim(), email: email.trim(), phone: phone.trim(), optIn });
   };
 
   return (
@@ -55,11 +55,10 @@ const FormModal: React.FC<FormModalProps> = ({ onSubmit, onCancel, isSubmitting 
           <div>
             <input
               type="tel"
-              placeholder="Numéro mobile"
+              placeholder="Numéro mobile (facultatif)"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               className="w-full px-4 py-3 rounded-lg bg-white/50 border border-orange-300 placeholder-orange-700/50 text-orange-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
-              required
             />
           </div>
 
@@ -72,7 +71,7 @@ const FormModal: React.FC<FormModalProps> = ({ onSubmit, onCancel, isSubmitting 
               className="mt-1 w-5 h-5 text-orange-600 rounded focus:ring-orange-500 border-gray-300"
             />
             <label htmlFor="optIn" className="text-xs text-orange-900 leading-tight">
-              Si l'utilisateur ne souhaite pas recevoir d'offres commerciales de l'entreprise, merci de cocher la case ci-contre.
+              J'accepte de recevoir les offres du restaurant par email ou SMS (facultatif, sans lien avec le jeu).
             </label>
           </div>
 
