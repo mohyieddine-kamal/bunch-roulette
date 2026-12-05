@@ -2,6 +2,8 @@
 
 A mobile-first web application that helps restaurants drive repeat visits through a gamified "spin-to-win" experience. Customers scan a QR code at their table, spin a prize wheel and receive a reward they can claim on their next visit, backed by a PostgreSQL database and a staff dashboard.
 
+**🔗 Live demo: [bunch-roulette.vercel.app](https://bunch-roulette.vercel.app)** (demo mode: playable on desktop, no real rewards, use a test email)
+
 ## 🎯 The Concept
 
 1. **Scan**: the customer scans a QR code on the table or menu.
